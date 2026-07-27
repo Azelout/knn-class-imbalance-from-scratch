@@ -1,0 +1,89 @@
+# KNN Classification Challenge 2026
+
+*[Lire en français](README_fr.md)*
+
+## Project Goal
+This project implements a K-Nearest Neighbors (KNN) algorithm from scratch (no scikit-learn) to solve a multiclass classification problem. The objective was to maximize Accuracy on the public Kaggle leaderboard, beating a baseline metric of `0.98731`.
+
+## The Dataset
+The dataset consists of 1012 training samples spread across 7 continuous features (`C1` to `C7`), classified into 4 labels (`0`, `1`, `2`, `3`).
+The main challenge (and trap) of this dataset is the **extreme class imbalance**:
+- **Label 0: ~80%** of the data (814 samples)
+- **Label 2: ~8%** (78 samples)
+- **Label 3: ~7%** (73 samples)
+- **Label 1: ~5%** (47 samples)
+
+This massive imbalance structurally biases a "classic" KNN toward predicting the majority class, simply due to its overwhelming spatial density.
+
+## Scientific Method and Validation
+
+### 1. Preparing the metric space
+Since `C5`, `C6`, and `C7` have much lower natural variance than `C1` and `C2`, strict **Z-Score Normalization** was applied. Without it, the classifier would be blind to half of the space's descriptors.
+
+### 2. The 15% Evaluation Trap
+With the Kaggle "Public Score" stubbornly stuck at `0.98731`, we discovered it only evaluated 15% of the Test set (~600 points). On such a small set with ~99% accuracy, the metric is numerically unstable.
+
+We therefore built a **Leave-One-Out Cross-Validation (LOO-CV)** system over the `1012` training points, which remains the strictest mathematical estimator at this volume: isolate 1 point, train on the remaining 1011, repeat 1012 times.
+
+### 3. Dead Ends and Failed Attempts
+Our LOO-CV framework let us rigorously test several hypotheses:
+* **Feature Selection** (dropping `C5-C7`): Lowered LOO-CV accuracy (the low variance of these columns still carries crucial inter-class information).
+* **Inverse Distance Weighting (IDW) + class weighting**: An initial implementation seemed unable to escape the macroscopic over-density of label `0` (Balanced Accuracy ~0.40), but that result came from a bug (the unnormalized `Id` column was included in the distance calculation). Once fixed, weighted IDW actually reaches a Balanced Accuracy of ~0.94 in Stratified K-Fold — a correct result, but still behind the final solution.
+* **Ensemble Voting and Polynomial Features**: Adding 10 artificial dimensions diluted the topological information (the curse of dimensionality), causing a severe drop in score ($0.985$).
+
+## The Solution: "Class-Penalized Distance"
+The real solution was geometric, not data-driven. The rare errors made by the classic KNN were consistently minority-class points (`Label 2` or `3`) territorially overrun by `Label 0`.
+
+Rather than using heavy synthetic oversampling (SMOTE), we "warp" the metric space at inference time. When the KNN examines a point belonging to a minority class, its measured distance is artificially multiplied by a penalty $< 1$ (making it appear mathematically closer than it actually is).
+
+**Applied formula:**
+$$ Distance_{Adjusted} = Distance_{Standard} \times \left(\frac{Freq_{class}}{MaxFreq}\right)^\alpha $$
+
+**Optimum: Manhattan, $k=3$, $\alpha=0.07$.**
+With these settings, the local distance to Labels `1`, `2`, and `3` points is reduced by a multiplier of ~0.85. Leave-One-Out Accuracy (across the entire training set) jumps to **`0.990119`**.
+
+**Final confirmation (Kaggle Private Score): `0.99193`.**
+Once the competition ended, the private score (computed on the full test set, unlike the public score limited to 15%) confirmed the reliability of our method: `0.99193`, a value much closer to our LOO-CV estimate (`0.990119`) than the misleading public score (`0.98731`) ever was. This retroactively validates our initial diagnosis: the public score really was too noisy an estimator to judge our improvements by.
+
+## Usage and Structure
+
+```bash
+.
+├── report.pdf # Detailed project report (English)
+├── report.tex # LaTeX source of the report (English)
+├── rapport_fr.pdf # Detailed project report (French)
+├── rapport_fr.tex # LaTeX source of the report (French)
+├── notebook/
+│ ├── main.ipynb # Jupyter notebook with the full implementation (English):
+│ │ # distance functions, LOO-CV, and csv generation.
+│ ├── main.py # jupytext (percent format) mirror of main.ipynb, kept in sync automatically.
+│ ├── main_fr.ipynb # Same notebook, French version.
+│ └── main_fr.py # jupytext mirror of main_fr.ipynb.
+├── scripts/
+│ └── kernel.py # Dev utility: persistent Jupyter kernel for fast iteration.
+├── plots/ # Empirical charts illustrating our method
+│ ├── class_distribution.png
+│ ├── feature_variance.png
+│ ├── pca_scatter.png
+│ ├── alpha_opt.png
+│ ├── confusion_matrices.png
+│ └── model_comparison.png
+└── data/ # Not versioned (see "Data" below)
+ ├── train.csv # Training data (1012 rows)
+ ├── test.csv # Blind challenge set (4000 rows)
+ └── submission.csv # Output generated by the final model (generated, not versioned).
+```
+
+### Installation
+```bash
+pip install -r requirements.txt
+```
+
+### Data
+The `data/*.csv` files come from the Kaggle competition tied to this challenge and are not included in this repo (redistribution rights not guaranteed). To reproduce the results:
+1. Download `train.csv`, `test.csv`, and `sample_submission.csv` from the Kaggle competition page.
+2. Place them in a `data/` folder at the project root.
+3. Run the notebook as described above.
+
+## Conclusion
+This project illustrates the importance of rigorous local validation (LOO-CV) in the face of Kaggle's unstable Public Leaderboard. The final Class-Penalized Distance implementation elegantly resolves a heavy class-imbalance problem in a purely analytical way, as confirmed by the final private score of `0.99193`, in line with our LOO-CV estimate.

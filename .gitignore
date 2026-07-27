@@ -1,0 +1,10 @@
+.venv/
+data/*.csv
+scripts/
+notebook/main.py
+notebook/main_fr.py
+.kernel/
+*.aux
+*.log
+*.out
+*.toc

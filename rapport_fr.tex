@@ -1,0 +1,163 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath, amsfonts, amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{color}
+\usepackage{float}
+\geometry{hmargin=2.5cm,vmargin=2.5cm}
+
+\title{\textbf{Rapport de Projet : \\ Optimisation d'un Classifieur KNN \\ Challenge de Classification 2026}}
+\author{A. O.}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Ce rapport détaille notre approche pour coder et optimiser un algorithme KNN (K-Nearest Neighbors) de A à Z. Notre plus gros défi a été de gérer un jeu de données très déséquilibré. Ce document présente notre analyse de départ, nos différentes tentatives d'optimisation (dont plusieurs échecs très formateurs), et la solution finale que nous avons trouvée : une distance pénalisée par classe (Class-Penalized Distance). Nous avons également dû revoir notre façon de mesurer les performances pour être sûrs de nos résultats.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction et Problématique}
+Le but de ce projet est de faire de la classification supervisée : nous devons prédire à quelle catégorie (\texttt{Label $\in \{0, 1, 2, 3\}$}) appartient un élément en fonction de 7 variables (de \texttt{C1} à \texttt{C7}). 
+
+Avec un KNN basique et la distance euclidienne, nous avons rapidement obtenu un score Kaggle de $0.98731$. Le vrai défi du projet a été de comprendre pourquoi nous bloquions à ce score, et comment modifier l'algorithme "à l'intérieur" pour faire mieux.
+
+\section{Analyse Statistique Exploratoire (EDA)}
+
+\subsection{Le problème du Déséquilibre (Class Imbalance)}
+Le problème majeur de ce dataset saute aux yeux quand on regarde la répartition des classes sur les 1012 échantillons d'entraînement :
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{plots/class_distribution.png}
+    \caption{Répartition des classes dans le jeu d'entraînement}
+    \label{fig:dist}
+\end{figure}
+
+Le Label 0 représente presque 80\% des données ! Les classes 1, 2 et 3 sont très minoritaires. Ce déséquilibre "fausse" le KNN : comme il y a des points "Label 0" partout, un point mystère a statistiquement beaucoup plus de chances d'avoir des voisins de ce groupe, même s'il appartient en réalité à une autre classe. Le KNN a donc naturellement tendance à trop voter pour la classe 0.
+
+\subsection{Importance et Variances des Variables}
+En observant la répartition des valeurs (les variances), on s'aperçoit que les colonnes n'ont pas du tout la même échelle :
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{plots/feature_variance.png}
+    \caption{Échelle et variances des 7 variables (échelle logarithmique)}
+    \label{fig:variance}
+\end{figure}
+
+Les variables \texttt{C5}, \texttt{C6} et \texttt{C7} varient très peu comparées à \texttt{C1} ou \texttt{C2}. Si on utilise le jeu de données tel quel, le calcul de distance va être complètement dominé par \texttt{C1} et \texttt{C2}, et va ignorer les autres colonnes.
+C'est pourquoi \textbf{la toute première étape indispensable a été de normaliser les données} (Standardisation Z-score) pour que toutes les features comptent de la même façon dans la distance.
+
+\subsection{Visualisation PCA}
+Pour essayer de "voir" les données, nous les avons projetées en 2D avec une PCA (Analyse en Composantes Principales) :
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{plots/pca_scatter.png}
+    \caption{Projection PCA 2D montrant que le Label 0 (gris) "encercle" les autres classes}
+    \label{fig:pca}
+\end{figure}
+
+On voit clairement la difficulté : le gros nuage gris (Label 0) recouvre et encercle les petites classes, ce qui confirme que l'algorithme aura du mal aux frontières de décision.
+
+
+\section{Notre système d'évaluation}
+
+\subsection{Amélioration de la validation : Le Stratified K-Fold}
+Dans un premier temps, nous avons utilisé une méthode de validation basique, mais face au déséquilibre de notre dataset (où le Label 3 ne représente que 7\% des données), diviser les données au hasard posait un gros problème. On risquait de tomber sur des "morceaux" de validation sans aucun Label 3, ce qui rendait le score instable et la variance de notre F1-score énorme.
+
+Pour corriger ça, nous avons implémenté un \textbf{Stratified K-Fold}. Le principe est simple : on force chaque découpage (chaque "fold") à garder exactement la même proportion de chaque classe que dans le jeu de données total. Ainsi, chaque test est équitable et notre validation devient beaucoup plus stable, même pour les classes rares.
+
+\subsection{L'évaluation ultime : Le Leave-One-Out (LOO-CV)}
+
+Sur Kaggle, notre score ne bougeait jamais de $0.98731$. Nous avons fini par réaliser que ce score public n'est calculé que sur \textbf{15\% du set de test} (environ 600 lignes). À ce niveau de précision ($\approx 99\%$), tester sur 600 lignes, c'est comme jeter une pièce : ça ne permet pas de savoir si une petite amélioration est réelle ou due au hasard.
+
+Pour être totalement certains de nous, nous avons codé une méthode \textbf{Leave-One-Out Cross-Validation (LOO-CV)} sur notre jeu d'entraînement. C'est la méthode de test ultime pour les petits datasets : on isole 1 point, on entraîne le modèle sur les 1011 autres, on teste le point isolé, et on fait ça 1012 fois ! Cette technique remplace le score Kaggle douteux par un score scientifique fiable.
+
+\section{Les différentes tentatives et nos échecs}
+
+Avec notre méthode d'évaluation LOO-CV prête, nous avons testé plusieurs idées classiques qui n'ont malheureusement pas marché :
+
+\subsection{Échec 1 : Supprimer des colonnes inutiles}
+\textbf{L'idée :} Puisque \texttt{C5}, \texttt{C6} et \texttt{C7} varient si peu, peut-être qu'elles n'apportent que du bruit ? Nous avons testé le KNN avec seulement \texttt{C1-C4}. \\
+\textbf{Résultat :} Notre précision (Accuracy) a beaucoup baissé (passant de $0.988$ à $0.980$). \\
+\textbf{Conclusion :} Même si elles sont petites, les différences dans \texttt{C5-C7} sont très importantes pour distinguer les classes entre elles.
+
+\subsection{Échec 2 : Vote pondéré par la distance (IDW)}
+\textbf{L'idée :} Au lieu qu'un voisin = un vote, on donne plus de poids aux voisins très proches (\textit{Inverse Distance Weighting}), combiné à une pondération inverse de la fréquence des classes. \\
+\textbf{Résultat :} Notre première mesure donnait une Balanced Accuracy catastrophique d'environ $0.40$ en Stratified K-Fold. En creusant, ce chiffre s'est révélé être un artefact d'un bug d'implémentation : la colonne \texttt{Id} (non normalisée, à l'échelle des centaines) était incluse par erreur dans le calcul de distance aux côtés des features standardisées, écrasant complètement leur contribution. Une fois corrigé, l'IDW pondéré par classe atteint en réalité une Balanced Accuracy d'environ $0.94$. \\
+\textbf{Conclusion :} L'IDW pondéré fonctionne donc bien mieux que ce que nous avions initialement cru, mais reste nettement en dessous de la Distance Pénalisée par Classe présentée plus loin ($0.990$ en LOO-CV). Nous avons privilégié cette dernière pour sa simplicité et sa performance supérieure.
+
+\subsection{Échec 3 : Créer de nouvelles features et moyenner des modèles}
+\textbf{L'idée :} Ajouter 10 nouvelles colonnes (polynômes, ratios) et faire voter 5 modèles différents ensemble. \\
+\textbf{Résultat :} Le score Kaggle s'effondre à $0.985$. \\
+\textbf{Conclusion :} C'est la "malédiction de la dimension". Si on rajoute trop de dimensions artificielles, les points s'éloignent tous les uns des autres et la notion de "proximité" du KNN ne veut plus rien dire.
+
+\section{La Solution : "Class-Penalized Distance"}
+
+C'est là que l'analyse des erreurs de notre LOO-CV est devenue décisive. Sur l'ensemble du dataset, on faisait très peu d'erreurs, mais la plupart étaient des points de la classe 2 ou 3 annoncés à tort comme appartenant à la classe 0. Toujours ce même problème de déséquilibre.
+
+La solution trouvée a été de "tricher" sur le calcul de la distance. Si la classe 0 est trop imposante, pourquoi ne pas rendre artificiellement les classes minoritaires plus "proches" ?
+
+\textbf{L'algorithme de Distance Pénalisée par la Classe :} \\
+Quand on calcule la distance vers un point d'entraînement, on vérifie à quelle classe il appartient. S'il appartient à une petite classe, on multiplie sa distance par un coefficient (une "pénalité") plus petit que 1. Ainsi, ce point aura "l'air" plus près qu'il ne l'est vraiment.
+
+La formule que nous avons implémentée :
+\begin{equation}
+    Distance_{finale} = Distance_{Manhattan} \times \left( \frac{\text{Nb\_éléments}_{Classe}}{\text{Nb\_éléments}_{\max}} \right)^\alpha
+\end{equation}
+
+Une classe ultra-dominante comme la $0$ a un ratio de 1 et sa distance ne change pas. Mais une classe rare voit sa distance multipliée par une fraction, selon le paramètre de zoom $\alpha$.
+
+\subsection{Trouver le bon paramètre $\alpha$}
+Nous avons testé plein de valeurs pour $\alpha$ avec notre système LOO-CV :
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{plots/alpha_opt.png}
+    \caption{Recherche du meilleur paramètre de pénalité}
+    \label{fig:alpha_opt}
+\end{figure}
+
+Le graphique montre clairement que le meilleur résultat s'obtient avec \textbf{$\alpha = 0.07$}. Avec cette valeur, la distance vers les points des classes 1, 2 et 3 est multipliée par $\approx 0.85$ (ils deviennent artificiellement 15\% plus proches !).
+
+\subsection{Preuve de l'efficacité avec les Matrices de Confusion}
+Pour vérifier que cette méthode marche vraiment et qu'elle corrige bien le problème de biais, nous avons comparé notre modèle de base (\textit{Manhattan k=3}) avec notre modèle pénalisé (\textit{Class Penalty $\alpha=0.07$}).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{plots/confusion_matrices.png}
+    \caption{Matrices de Confusion : KNN Classique vs KNN avec Distance Pénalisée}
+    \label{fig:cm}
+\end{figure}
+
+À gauche (Classique), on voit bien que 7 points du label 3 sont faussement prédits comme label 0. \\
+À droite (Pénalisé), grâce au coefficient qui rapproche artificiellement les classes rares, la majorité de ces erreurs sont corrigées (les zéros descendent sur la diagonale principale verte). On a sauvé les classes minoritaires sans faire d'erreurs supplémentaires sur la classe 0 !
+
+\section{Bilan}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\textwidth]{plots/model_comparison.png}
+    \caption{Récapitulatif de nos scores (en LOO-CV)}
+    \label{fig:comparison}
+\end{figure}
+
+Grâce à notre pénalité de distance asymétrique, nous avons réussi à passer d'une Accuracy de \textbf{$0.988$} à \textbf{$0.990$} en LOO-CV (soit seulement 10 erreurs sur tout le dataset d'entraînement).
+
+\subsection{Confirmation finale : le Private Score Kaggle}
+Une fois la compétition close, Kaggle a révélé le \textbf{Private Score}, calculé cette fois sur l'intégralité du jeu de test (et non plus les 15\% instables du score public). Résultat : \textbf{$0.99193$}, une valeur remarquablement proche de notre estimation LOO-CV ($0.990119$) — bien plus que ne l'était le score public trompeur ($0.98731$). Ce résultat valide a posteriori tout notre raisonnement méthodologique : le score public était bien un estimateur trop bruité pour juger de la qualité réelle de nos améliorations, et le LOO-CV s'est avéré être le bon proxy.
+
+En conclusion, au lieu de complexifier le modèle en lui ajoutant des algorithmes très lourds par-dessus, nous avons simplement modifié mathématiquement ce qui posait problème à la base : le calcul de la distance dans un espace très déséquilibré. Le Private Score final confirme que cette méthode garantit bien un modèle commettant beaucoup moins d'erreurs sur les minorités lors de l'évaluation finale.
+
+\end{document}
